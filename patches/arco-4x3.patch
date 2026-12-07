@@ -1,0 +1,980 @@
+--- a/conf.lua
++++ b/conf.lua
+@@ -2,14 +2,17 @@
+ 	t.version = "11.4"
+ 
+ 	t.identity = "arco"
++	t.externalstorage = true
++	t.accelerometerjoystick = false
+ 	t.window.title = "Arco"
+ 	t.window.icon = "assets/icon.png"
+ 
+ 	local dev_build = false
+ 
+-	--"canon" size
+-	t.window.width = 1280
+-	t.window.height = 720
++	--"canon" size (4:3 mod target: 1024x768)
++	t.window.width = 1024
++	t.window.height = 768
++	t.window.resizable = true
+ 
+ 	--support highdpi on mac
+ 	t.window.highdpi = true
+@@ -66,6 +69,12 @@
+ 		-- t.window.height = 1280
+ 		t.window.resizable = true
+ 	else
+-		t.window.fullscreen = "desktop"
++		-- Windowed 1024x768 on macOS for easy testing; immersive fullscreen on Android/Linux/Windows
++		if ffi and ffi.os == "OSX" then
++			t.window.fullscreen = false
++		else
++			t.window.fullscreen = true
++			t.window.fullscreentype = "desktop"
++		end
+ 	end
+ end
+--- a/main.lua
++++ b/main.lua
+@@ -35,6 +35,9 @@
+ --todo: move to loading state?
+ lg.setDefaultFilter("nearest", "nearest")
+ lg.setBackgroundColor(0.5, 0.5, 0.5, 1.0)
++
++--4:3 mod: import any newer saves from /sdcard/Download/ArcoSaves/ on Android before loading save_data
++require("src.mod_4x3").android_sync_in()
+ 
+ --save
+ save_data = require("src.save_data")
+@@ -233,6 +236,13 @@
+ end
+ 
+ function love.keypressed(k, s)
++	--4:3 mod: press F9 to cycle scaling presets live
++	if k == "f9" then
++		display:cycle_4x3_preset()
++		love.resize(love.graphics.getDimensions())
++		return
++	end
++
+ 	--static key logic
+ 	if love.keyboard.isDown("lctrl", "rctrl") then
+ 		if k == "q" then
+--- a/src/display.lua
++++ b/src/display.lua
+@@ -3,6 +3,7 @@
+ ]]
+ 
+ local display = {}
++local mod_4x3 = require("src.mod_4x3")
+ 
+ display.flags = {
+ 	fullscreen = true,
+@@ -14,37 +15,128 @@
+ 	centered = true,
+ }
+ 
+-display.target_resolutions = {
+-	--16/9
+-	{
+-		size = vec2(3840, 2160),
+-		scale = {
+-			journey = 12,
+-			combat = 8,
+-		},
+-	},
+-	{
+-		size = vec2(1920, 1080),
+-		scale = {
+-			journey = 6,
+-			combat = 4,
+-		},
+-	},
+-	{
+-		size = vec2(1600, 900),
+-		scale = {
+-			journey = 5,
+-			combat = 4,
+-		},
+-	},
+-	{
+-		size = vec2(1280, 720),
+-		scale = {
+-			journey = 4,
+-			combat = 3,
+-		},
+-	},
+-}
++display.target_resolutions = mod_4x3.current().target_resolutions
++display.allowed_4x3_presets = {"pocket_dmg", "balanced", "native_crisp", "vert_plus"}
++display.mod_4x3_preset_names = {
++	pocket_dmg = "Pocket DMG (1240x1080 1:1)",
++	balanced = "Balanced 4:3 (288x216 / 360x270)",
++	native_crisp = "Native 4:3 (1024x768 1:1)",
++	vert_plus = "Vert+ 4:3 (320x240 / 427x320)",
++}
++display.mod_4x3_preset = mod_4x3.current().name
++
++display.allowed_4x3_dialogue_fonts = {6, 7, 8, 9}
++display.mod_4x3_dialogue_font_names = {
++	[6] = "Small (6)",
++	[7] = "Medium (7)",
++	[8] = "Large (8)",
++	[9] = "XL (9)",
++}
++display.mod_4x3_dialogue_font = mod_4x3.dialogue_font_size
++
++display.allowed_4x3_journey_zooms = {"auto", 4, 5, 6}
++display.mod_4x3_journey_zoom_names = {
++	auto = "Auto (Fill 180px)",
++	[4] = "4x (Wide)",
++	[5] = "5x (Medium)",
++	[6] = "6x (Full Zoom)",
++}
++display.mod_4x3_journey_zoom = mod_4x3.journey_zoom
++
++display.allowed_4x3_pan_modes = {"keep_onscreen", 20, 40, 60}
++display.mod_4x3_pan_mode_names = {
++	keep_onscreen = "Keep On-Screen",
++	[20] = "Extra +20px",
++	[40] = "Extra +40px",
++	[60] = "Extra +60px",
++}
++display.mod_4x3_pan_mode = mod_4x3.journey_pan_mode
++
++display.allowed_4x3_combat_ui_scales = {1.0, 1.15, 1.25, 1.35, 1.5}
++display.mod_4x3_combat_ui_scale = mod_4x3.combat_ui_scale
++
++display.allowed_4x3_combat_world_zooms = {1.0, 1.15, 1.25}
++display.mod_4x3_combat_world_zoom = mod_4x3.combat_world_zoom
++
++display.allowed_4x3_hover_bar_pos = {"top_left", "top_center", "bottom"}
++display.mod_4x3_hover_bar_pos_names = {
++	top_left = "Top-Left (No Overlap)",
++	top_center = "Top-Center",
++	bottom = "Bottom (Wrapped)",
++}
++display.mod_4x3_hover_bar_pos = mod_4x3.hover_bar_pos
++
++display.allowed_4x3_item_popup_scales = {1.0, 1.25, 1.5, 1.75}
++display.mod_4x3_item_popup_scale = mod_4x3.item_popup_scale
++
++display.mod_4x3_full_width_dialogue = mod_4x3.dialogue_full_width
++
++function display:set_4x3_preset(name)
++	local preset = mod_4x3.set_preset(name)
++	self.mod_4x3_preset = preset.name
++	self.target_resolutions = preset.target_resolutions
++	self:write_save()
++	self:set_window_size(love.graphics.getDimensions())
++	return preset
++end
++
++function display:set_4x3_dialogue_font(sz)
++	mod_4x3.dialogue_font_size = sz
++	self.mod_4x3_dialogue_font = sz
++	self:write_save()
++end
++
++function display:set_4x3_journey_zoom(v)
++	mod_4x3.journey_zoom = v
++	self.mod_4x3_journey_zoom = v
++	self:write_save()
++end
++
++function display:set_4x3_pan_mode(v)
++	mod_4x3.journey_pan_mode = v
++	self.mod_4x3_pan_mode = v
++	self:write_save()
++end
++
++function display:set_4x3_combat_ui_scale(v)
++	mod_4x3.combat_ui_scale = v
++	self.mod_4x3_combat_ui_scale = v
++	self:write_save()
++	self:refresh_dimensions()
++end
++
++function display:set_4x3_combat_world_zoom(v)
++	mod_4x3.combat_world_zoom = v
++	self.mod_4x3_combat_world_zoom = v
++	self:write_save()
++end
++
++function display:set_4x3_hover_bar_pos(v)
++	mod_4x3.hover_bar_pos = v
++	self.mod_4x3_hover_bar_pos = v
++	self:write_save()
++end
++
++function display:set_4x3_item_popup_scale(v)
++	mod_4x3.item_popup_scale = v
++	self.mod_4x3_item_popup_scale = v
++	self:write_save()
++end
++
++function display:set_4x3_full_width_dialogue(v)
++	mod_4x3.dialogue_full_width = v
++	self.mod_4x3_full_width_dialogue = v
++	self:write_save()
++end
++
++function display:cycle_4x3_preset()
++	local preset = mod_4x3.cycle()
++	self.mod_4x3_preset = preset.name
++	self.target_resolutions = preset.target_resolutions
++	self:write_save()
++	self:set_window_size(love.graphics.getDimensions())
++	return preset
++end
+ 
+ display.target_resolution = table.back(display.target_resolutions)
+ 
+@@ -526,7 +618,11 @@
+ end
+ 
+ function display:get_target_scale(scale_type)
+-	return self.target_resolution.scale[scale_type]
++	local base = self.target_resolution.scale[scale_type]
++	if scale_type == "combat" then
++		return base * (mod_4x3.combat_ui_scale or 1.0)
++	end
++	return base
+ end
+ 
+ function display:refresh_dimensions()
+@@ -559,9 +655,10 @@
+ 	--fonts are scale dependent
+ 	self:setup_fonts()
+ 	--canvases
++	local canvas_filter = mod_4x3.current().canvas_filter or "linear"
+ 	local function screen_cv()
+ 		local cv = lg.newCanvas(self.width, self.height)
+-		cv:setFilter("linear", "linear")
++		cv:setFilter(canvas_filter, canvas_filter)
+ 		return cv
+ 	end
+ 	self.current_frame = screen_cv()
+@@ -636,11 +733,76 @@
+ 	if font_type and table.contains(self.allowed_font_types, font_type) then
+ 		self.font_type = font_type
+ 	end
++
++	local saved_preset = save_data.global_data.mod_4x3_preset
++	if saved_preset and table.contains(self.allowed_4x3_presets, saved_preset) then
++		local preset = mod_4x3.set_preset(saved_preset)
++		self.mod_4x3_preset = preset.name
++		self.target_resolutions = preset.target_resolutions
++	else
++		print("[Arco 4:3 Mod] Loaded! Active preset -> " .. mod_4x3.current().name .. ": " .. mod_4x3.current().description)
++	end
++
++	local saved_dlg_font = save_data.global_data.mod_4x3_dialogue_font
++	if saved_dlg_font and table.contains(self.allowed_4x3_dialogue_fonts, saved_dlg_font) then
++		mod_4x3.dialogue_font_size = saved_dlg_font
++		self.mod_4x3_dialogue_font = saved_dlg_font
++	end
++
++	local saved_jzoom = save_data.global_data.mod_4x3_journey_zoom
++	if saved_jzoom and table.contains(self.allowed_4x3_journey_zooms, saved_jzoom) then
++		mod_4x3.journey_zoom = saved_jzoom
++		self.mod_4x3_journey_zoom = saved_jzoom
++	end
++
++	local saved_pan = save_data.global_data.mod_4x3_pan_mode
++	if saved_pan and table.contains(self.allowed_4x3_pan_modes, saved_pan) then
++		mod_4x3.journey_pan_mode = saved_pan
++		self.mod_4x3_pan_mode = saved_pan
++	end
++
++	local saved_cui = save_data.global_data.mod_4x3_combat_ui_scale
++	if saved_cui and table.contains(self.allowed_4x3_combat_ui_scales, saved_cui) then
++		mod_4x3.combat_ui_scale = saved_cui
++		self.mod_4x3_combat_ui_scale = saved_cui
++	end
++
++	local saved_cwz = save_data.global_data.mod_4x3_combat_world_zoom
++	if saved_cwz and table.contains(self.allowed_4x3_combat_world_zooms, saved_cwz) then
++		mod_4x3.combat_world_zoom = saved_cwz
++		self.mod_4x3_combat_world_zoom = saved_cwz
++	end
++
++	local saved_hbp = save_data.global_data.mod_4x3_hover_bar_pos
++	if saved_hbp and table.contains(self.allowed_4x3_hover_bar_pos, saved_hbp) then
++		mod_4x3.hover_bar_pos = saved_hbp
++		self.mod_4x3_hover_bar_pos = saved_hbp
++	end
++
++	local saved_item = save_data.global_data.mod_4x3_item_popup_scale
++	if saved_item and table.contains(self.allowed_4x3_item_popup_scales, saved_item) then
++		mod_4x3.item_popup_scale = saved_item
++		self.mod_4x3_item_popup_scale = saved_item
++	end
++
++	if save_data.global_data.mod_4x3_full_width_dialogue ~= nil then
++		mod_4x3.dialogue_full_width = save_data.global_data.mod_4x3_full_width_dialogue
++		self.mod_4x3_full_width_dialogue = mod_4x3.dialogue_full_width
++	end
+ end
+ 
+ function display:write_save()
+ 	if save_data then
+ 		save_data.global_data[self.font_type_key] = self.font_type
++		save_data.global_data.mod_4x3_preset = self.mod_4x3_preset
++		save_data.global_data.mod_4x3_dialogue_font = self.mod_4x3_dialogue_font
++		save_data.global_data.mod_4x3_journey_zoom = self.mod_4x3_journey_zoom
++		save_data.global_data.mod_4x3_pan_mode = self.mod_4x3_pan_mode
++		save_data.global_data.mod_4x3_combat_ui_scale = self.mod_4x3_combat_ui_scale
++		save_data.global_data.mod_4x3_combat_world_zoom = self.mod_4x3_combat_world_zoom
++		save_data.global_data.mod_4x3_hover_bar_pos = self.mod_4x3_hover_bar_pos
++		save_data.global_data.mod_4x3_item_popup_scale = self.mod_4x3_item_popup_scale
++		save_data.global_data.mod_4x3_full_width_dialogue = self.mod_4x3_full_width_dialogue
+ 	end
+ end
+ 
+--- a/src/entities/inventory_ui.lua
++++ b/src/entities/inventory_ui.lua
+@@ -69,7 +69,7 @@
+ 		:roundi()
+ 	local bg_size = vec2(base_img:getDimensions())
+ 	local topleft_pos = centre_pos:fma(bg_size, -0.5):roundi()
+-	topleft_pos.x = topleft_pos.x + 10 -- so it centers better considering characters bleed into left
++	topleft_pos.x = topleft_pos.x + require("src.mod_4x3").menu_nudge_x() -- so it centers better considering characters bleed into left
+ 
+ 	local item_slot_spacing = (slot_framesize.x + 3)
+ 
+--- a/src/entities/planning_hover_bar.lua
++++ b/src/entities/planning_hover_bar.lua
+@@ -1,33 +1,68 @@
+---hover bar for the planning phase
++--hover bar for the planning phase (patched for 4:3 / Pocket DMG: top positioning + dynamic wrap + boss HP bar avoidance)
+ return function(systems, config)
+ 	local e = ferris.entity(systems)
++	local mod_4x3 = require("src.mod_4x3")
+ 
+ 	local font_size = 6
+ 	local bg_normal = assets.info_bg_normal
+ 	local bg_red = assets.info_bg_red
+ 
++	local function get_layout()
++		local mode = mod_4x3.hover_bar_pos or "top_left"
++		local vw, vh = display:dimensions_scaled()
++		local boss_bottom = systems.ui and systems.ui.boss_hp_bottom or 0
++		if mode == "top_left" then
++			local y = math.max(6, boss_bottom)
++			local max_w = math.max(100, math.floor(vw * 0.58))
++			return mode, vec2(12, y), max_w, "left"
++		elseif mode == "top_center" then
++			local y = math.max(6, boss_bottom)
++			local max_w = math.max(110, math.floor(vw * 0.72))
++			return mode, vec2(vw * 0.5, y), max_w, "center"
++		else
++			local max_w = math.min(220, math.max(100, math.floor(vw * 0.60)))
++			return "bottom", vec2(vw * 0.5, vh - 11), max_w, "center"
++		end
++	end
++
++	local init_mode, init_pos, init_max_w, init_align = get_layout()
++
+ 	local hover_bar = e:add_component("ui", "hover_bar", {
+-		pos = vec2(display:dimensions_scaled()):smuli(0.5, 1):saddi(0, -11),
++		pos = init_pos,
+ 		bg = bg_normal,
+ 		bg_enemy = false,
+ 		msg = nil,
+ 		msg_last = nil,
+-		max_width = 220,
++		max_width = init_max_w,
++		align = init_align,
++		mode = init_mode,
+ 		stick = nil,
+ 		glerp = require("src.graphics_lerp")(),
+ 		set = function(self, msg, sticky, bg_enemy)
++			local mode, pos, max_w, align = get_layout()
++			self.mode = mode
++			self.pos:vset(pos)
++			self.max_width = max_w
++			self.align = align
++
+ 			self.bg_enemy = bg_enemy
+ 			self.msg = nil
+ 			self.msg_last = nil
+ 			if msg then
+ 				display:set_font("ui", font_size)
+-				self.msg = display:static_text(msg, self.max_width, "center")
++				self.msg = display:static_text(msg, self.max_width, self.align)
+ 			end
+ 			if sticky then
+ 				self.stick = self.msg
+ 			end
+ 		end,
+ 		update = function(self, dt)
++			local mode, pos, max_w, align = get_layout()
++			self.mode = mode
++			self.pos:vset(pos)
++			self.max_width = max_w
++			self.align = align
++
+ 			--clears message after 2 frames?
+ 			if self.msg_last == self.msg then
+ 				self.msg_last = nil
+@@ -46,14 +81,32 @@
+ 				self.bg = bg_normal
+ 			end
+ 			local pad = vec2(10, 3)
+-			local yoffset = (self.msg.size.y - font_size)
+-			require("src.9slice")(
+-				self.bg,
+-				vec2(10, 7),
+-				vec2(-self.msg.size.x / 2 - pad.x, -pad.y - yoffset),
+-				self.msg.size:fma(pad, 2)
+-			)
+-			self.msg:draw(-self.max_width / 2, -yoffset)
++			if self.mode == "top_left" then
++				require("src.9slice")(
++					self.bg,
++					vec2(10, 7),
++					vec2(-pad.x, -pad.y),
++					self.msg.size:fma(pad, 2)
++				)
++				self.msg:draw(0, 0)
++			elseif self.mode == "top_center" then
++				require("src.9slice")(
++					self.bg,
++					vec2(10, 7),
++					vec2(-self.msg.size.x / 2 - pad.x, -pad.y),
++					self.msg.size:fma(pad, 2)
++				)
++				self.msg:draw(-self.max_width / 2, 0)
++			else
++				local yoffset = (self.msg.size.y - font_size)
++				require("src.9slice")(
++					self.bg,
++					vec2(10, 7),
++					vec2(-self.msg.size.x / 2 - pad.x, -pad.y - yoffset),
++					self.msg.size:fma(pad, 2)
++				)
++				self.msg:draw(-self.max_width / 2, -yoffset)
++			end
+ 			self.glerp:pop()
+ 		end,
+ 
+--- a/src/entities/skill_ui.lua
++++ b/src/entities/skill_ui.lua
+@@ -112,7 +112,7 @@
+ 	local topleft_pos = centre_pos:fma(bg_size, -0.5)
+ 		:ssubi(action_bar_img:getWidth() / 2, 0)
+ 		:roundi()
+-	topleft_pos.x = topleft_pos.x + 10 -- so it centers better considering characters bleed into left
++	topleft_pos.x = topleft_pos.x + require("src.mod_4x3").menu_nudge_x() -- so it centers better considering characters bleed into left
+ 
+ 	local ability_slots_active = false
+ 
+--- a/src/entities/ui/boss_hp.lua
++++ b/src/entities/ui/boss_hp.lua
+@@ -39,6 +39,8 @@
+ 			self.effects = effects.active_effects
+ 
+ 			self:recalculate_pos()
++			--4:3/Pocket DMG mod: expose boss bar bottom so planning_hover_bar avoids overlapping it
++			systems.ui.boss_hp_bottom = self.pos.y + self.size.y * 0.5 + 12
+ 
+ 			if not self.old_amount then
+ 				self.old_amount = self.health.hitpoints
+--- a/src/entities/ui/dialogue_bubble.lua
++++ b/src/entities/ui/dialogue_bubble.lua
+@@ -4,6 +4,7 @@
+ local default_width = 150
+ 
+ local style_defs = require("src.entities.ui.dialogue_styles")
++local mod_4x3 = require("src.mod_4x3")
+ 
+ local function pressed_continue_key()
+ 	return functional.any({
+@@ -25,15 +26,16 @@
+ 	local bg_colour = table.append_inplace({colour.unpack_rgb(style.bg_colour or 0xffffff)}, {1})
+ 	local fg_colour = table.append_inplace({colour.unpack_rgb(style.fg_colour or 0x000000)}, {1})
+ 
+-	local name_font = {"ui", 6}
+-	local dialogue_font = {"ui", 6}
++	local font_sz = mod_4x3.dialogue_font_size or 6
++	local name_font = {"ui", font_sz}
++	local dialogue_font = {"ui", font_sz}
+ 	display:set_font(dialogue_font) --body font for all the static texts
+ 
+ 	local our_width = default_width
+ 	if style.fixed_size then
+ 		our_width = style.body:getWidth()
+ 	else
+-		our_width = style.width or default_width
++		our_width = mod_4x3.dialogue_width(args.style, style, args, default_width)
+ 	end
+ 	local overlays = table.append(
+ 		style.overlays or {},
+--- a/src/entities/ui/grid_choice_bubble.lua
++++ b/src/entities/ui/grid_choice_bubble.lua
+@@ -6,21 +6,23 @@
+ 
+ --config
+ local style_defs = require("src.entities.ui.dialogue_styles")
++local mod_4x3 = require("src.mod_4x3")
+ 
+ local item_base = arco_newImage("assets/ui/journey/dialogue/items/item_base.png")
+ 
+ return function(systems, args)
+ 	local e = require("src.entities.ui.bubble_base")(systems)
+ 
++	local item_scale = mod_4x3.item_popup_scale or 1.0
+ 	local style = style_defs.item_header
+ 	local margin_left, margin_right, margin_up, margin_down = table.unpack4(style.margin)
+ 
+-	local our_width = style.width
++	local our_width = math.round(style.width * item_scale)
+ 
+ 	local bg_colour = table.append_inplace({colour.unpack_rgb(style.bg_colour or 0xffffff)}, {1})
+ 	local fg_colour = table.append_inplace({colour.unpack_rgb(style.fg_colour or 0x000000)}, {1})
+ 
+-	local dialogue_font = {"ui", 6}
++	local dialogue_font = {"ui", math.round(6 * item_scale)}
+ 	display:set_font(dialogue_font) --body font for all the static texts
+ 
+ 	e.size:sset(our_width, 0)
+@@ -69,8 +71,9 @@
+ 	e.elements:push(bubble)
+ 	e.size:saddi(0, bubble.size.y)
+ 
+-	local option_size = vec2(item_base:getDimensions()):sdivi(2, 1)
+-	local option_gap = 2
++	local base_option_size = vec2(item_base:getDimensions()):sdivi(2, 1)
++	local option_size = base_option_size:smul(item_scale)
++	local option_gap = math.round(2 * item_scale)
+ 	local option_spawn_pos = bubble.pos
+ 		:vadd(bubble.size:smul(0.5, 1)) --bottom anchor
+ 		:saddi(0, option_gap) --gap
+@@ -137,10 +140,12 @@
+ 						if self.hovered then
+ 							lg.translate(0, -1)
+ 						end
++						lg.push()
++						lg.scale(item_scale)
+ 						self.quad:setViewport(
+-							option_size.x * (self.is_selected and 0 or 1),
++							base_option_size.x * (self.is_selected and 0 or 1),
+ 							0,
+-							option_size.x, option_size.y
++							base_option_size.x, base_option_size.y
+ 						)
+ 						lg.draw(item_base, self.quad)
+ 						--draw item or skill picture
+@@ -163,7 +168,7 @@
+ 							display:print_outlined(
+ 								localised_name,
+ 								-2, 0,
+-								self.size.x + 4,
++								base_option_size.x + 4,
+ 								"center"
+ 							)
+ 						end
+@@ -173,12 +178,13 @@
+ 							display:set_font("ui", 8)
+ 							display:print_outlined(
+ 								self.amount,
+-								option_size.x - corner_offset.x - w,
+-								option_size.y - corner_offset.y,
++								base_option_size.x - corner_offset.x - w,
++								base_option_size.y - corner_offset.y,
+ 								w,
+ 								"right"
+ 							)
+ 						end
++						lg.pop()
+ 					end,
+ 					click = function(self)
+ 						self.is_selected = not self.is_selected
+@@ -212,7 +218,7 @@
+ 	--add ok button
+ 	local ok_style = style_defs.item_footer
+ 	local ok_margin_left, ok_margin_right, ok_margin_up, ok_margin_down = table.unpack4(ok_style.margin)
+-	local ok_body_size = vec2(ok_style.width, ok_margin_up + ok_margin_down)
++	local ok_body_size = vec2(math.round(ok_style.width * item_scale), ok_margin_up + ok_margin_down)
+ 
+ 	local ok_bg_colour = table.append_inplace({colour.unpack_rgb(ok_style.bg_colour or 0xffffff)}, {1})
+ 	local ok_bg_sel_colour = table.append_inplace({colour.unpack_rgb(ok_style.bg_sel_colour or 0xd3d3d3)}, {1})
+@@ -221,7 +227,8 @@
+ 	local ok_text_width = ok_body_size.x - ok_margin_left - ok_margin_right
+ 	--todo: config messages
+ 	local take, leave = table.unpack2(args.select_options)
+-	local fit_size = vec2(ok_text_width, 12)
++	display:set_font(dialogue_font)
++	local fit_size = vec2(ok_text_width, math.round(12 * item_scale))
+ 	local ok_text = display:static_text_into_size(process_string(take), fit_size, "center")
+ 	local leave_text = display:static_text_into_size(process_string(leave), fit_size, "center")
+ 	ok_body_size:saddi(0, math.max(ok_text.size.y, leave_text.size.y))
+--- a/src/entities/ui/mission_ui.lua
++++ b/src/entities/ui/mission_ui.lua
+@@ -36,7 +36,7 @@
+ 	local bg_size = vec2(bg_image:getDimensions())
+ 	local topleft_pos = centre_pos:fma(bg_size, -0.5)
+ 		:roundi()
+-	topleft_pos.x = topleft_pos.x + 10 -- so it centers better considering characters bleed into left
++	topleft_pos.x = topleft_pos.x + require("src.mod_4x3").menu_nudge_x() -- so it centers better considering characters bleed into left
+ 
+ 	local normal_colour = 0xff000000
+ 	local complete_colour = 0xff808080
+--- a/src/input/init.lua
++++ b/src/input/init.lua
+@@ -10,7 +10,7 @@
+ 	gamepad = ferris.gamepad(1),
+ }
+ input.mode =
+-	IS_SWITCH() and "gamepad"
++	(IS_SWITCH() or love.system.getOS() == "Android") and "gamepad"
+ 	or "desktop"
+ 
+ function input:update(dt)
+--- a/src/save_data.lua
++++ b/src/save_data.lua
+@@ -555,6 +555,7 @@
+ 		print(("warning: failed to save %s"):format(global_filename))
+ 	else
+ 		print(("saved %s"):format(global_filename))
++		require("src.mod_4x3").android_sync_out()
+ 	end
+ end
+ 
+--- a/src/states/game.lua
++++ b/src/states/game.lua
+@@ -3099,7 +3099,13 @@
+ function game:update_camera()
+ 	local camera_lerp_amount = 1 / 30
+ 
+-	local half_screen_size = vec2(display:dimensions_scaled())
++	--4:3/Pocket DMG mod: decouple combat world camera zoom from combat UI scale
++	local mod_4x3 = require("src.mod_4x3")
++	local base_combat_scale = display.target_resolution.scale.combat
++	self.camera.scale = base_combat_scale * (mod_4x3.combat_world_zoom or 1.0)
++	self.camera:update_centre()
++
++	local half_screen_size = vec2(display.width / self.camera.scale, display.height / self.camera.scale)
+ 		:smuli(0.5)
+ 
+ 	local screenspace_centre = self.map.centre:vdiv(WORLD_SCALE)
+--- a/src/states/journey.lua
++++ b/src/states/journey.lua
+@@ -287,9 +287,12 @@
+ 		max_x = max_x + math.abs(self.zoomout_camera.offset)
+ 	end
+ 	local extra = max_x - min_x
+-	self.total_w = display.width_scaled + extra
+-	local y_offset = display.height_scaled / 2 --start at bottom
+-	local screen_margin = display.width_scaled / 2
++	local effective_w = math.max(display.width_scaled, 320)
++	self.total_w = effective_w + extra
++	--4:3/Pocket DMG mod: world camera zooms to configured journey zoom (default: fill 180px height)
++	local journey_cam_scale = require("src.mod_4x3").get_journey_cam_scale()
++	local y_offset = (display.height / journey_cam_scale) / 2 --start at bottom (90px)
++	local screen_margin = effective_w / 2
+ 
+ 	local function splat_layers(layers, start, width, margin_left, margin_right)
+ 		local old_road_z = 80
+@@ -1228,6 +1231,10 @@
+ function journey_state:update_camera(dt, init_camera)
+ 	--for now just look at the centre of the area
+ 	local cam_centre = vec2()
++	--4:3/Pocket DMG mod: zoom journey world camera while UI stays at display.scale
++	local mod_4x3 = require("src.mod_4x3")
++	local base_cam_scale = mod_4x3.get_journey_cam_scale()
++
+ 	if self.follow_camera then
+ 		--look at characters if we're indoors
+ 		cam_centre = self.party:position()
+@@ -1247,20 +1254,28 @@
+ 			:vset(self.zoomout_camera.cam_offset)
+ 			:smuli(1 - math.ease_in(self.zoomout_camera.factor))
+ 		--set scale
+-		self.zoomout_camera.scale = display.scale * math.lerp(
++		self.zoomout_camera.scale = base_cam_scale * math.lerp(
+ 			self.zoomout_camera.cam_zoom, 1,
+ 			math.smoothstep(self.zoomout_camera.factor)
+ 		)
+ 		self.camera.scale = self.zoomout_camera.scale
+ 	end
+ 
++	if not self.zoomout_camera then
++		self.camera.scale = base_cam_scale
++	end
++	self.camera:update_centre()
++
++	local world_w = display.width / self.camera.scale
++	local world_h = display.height / self.camera.scale
++
+ 	if self.train_camera then
+ 		-- self.camera.scale = display.scale + 2
+ 		-- self.k.systems.ui.scale = display.scale
+ 		-- self.camera:update_centre()
+ 	end
+ 
+-	local mouse_pos = self.camera:screen_to_ui(input.mouse.pos)
++	local mouse_pos = self.camera:screen_to_ui(input.mouse.pos, display.scale)
+ 		:sdivi(display:dimensions_scaled())
+ 
+ 	--disable mouse pan during modal
+@@ -1271,7 +1286,7 @@
+ 	end
+ 
+ 	local party_pos_pan = self.party:position()
+-		:sdivi(display:dimensions_scaled())
++		:sdivi(world_w, world_h)
+ 		:saddi(0.5) --range: (0-1) instead of (-0.5-0.5)
+ 
+ 	if self.follow_camera then
+@@ -1318,7 +1333,7 @@
+ 
+ 		if selected_interaction then
+ 			local interaction_pos = self.camera:world_to_ui(selected_interaction.pos)
+-				:sdivi(display:dimensions_scaled())
++				:sdivi(world_w, world_h)
+ 
+ 			cam_look_pan = vec2(
+ 				math.lerp(
+@@ -1331,7 +1346,8 @@
+ 				)
+ 			)
+ 		else
+-			cam_look_pan:sset(0, 0)
++			--4:3/Pocket DMG mod: follow party horizontally on gamepad so walking reveals full scene width
++			cam_look_pan:sset(party_pos_pan.x, 0)
+ 		end
+ 	end
+ 
+@@ -1343,13 +1359,26 @@
+ 		party_pos_pan:smuli(self.zoomout_camera.factor)
+ 		cam_look_pan:smuli(self.zoomout_camera.factor)
+ 	end
++
++	--4:3/Pocket DMG mod: compensate horizontal pan & clamp planes for the actual zoomed world width
++	local pan_mode = mod_4x3.journey_pan_mode or "keep_onscreen"
++	local extra_padding = type(pan_mode) == "number" and pan_mode or 40
++	local extra_pan_x = math.max(0, (320 - world_w) * 0.5) + extra_padding
++	local effective_pan = vec2(pan_amount.x + extra_pan_x, pan_amount.y)
+ 
+ 	local cam_look_pos = party_pos_pan
+ 		:copy()
+ 		:vaddi(cam_look_pan)
+ 		:sdivi(2)
+-		:vector_mul_inplace(pan_amount)
++		:vector_mul_inplace(effective_pan)
+ 		:vector_add_inplace(cam_centre)
++
++	-- Keep the player character safely inside the horizontal screen bounds so they never walk off-screen
++	if pan_mode == "keep_onscreen" and self.party and not self.zoomout_camera then
++		local party_x = self.party:position().x
++		local safe_half = math.max(24, world_w * 0.5 - 36)
++		cam_look_pos.x = math.clamp(cam_look_pos.x, party_x - safe_half, party_x + safe_half)
++	end
+ 
+ 	--limit camera at the bottom
+ 	local debug_cam_position = false
+@@ -1359,6 +1388,9 @@
+ 	for _, v in ipairs(self.camera_limit_planes) do
+ 		local start, direction = table.unpack2(v)
+ 		local delta = cam_look_pos:vsub(start)
++		if extra_pan_x > 0 and direction.x ~= 0 then
++			delta.x = delta.x + direction.x * extra_pan_x
++		end
+ 		local projection = delta:vector_projection(direction)
+ 		local amount = direction:dot(projection)
+ 		if amount < 0 then
+--- a/src/states/options.lua
++++ b/src/states/options.lua
+@@ -421,6 +421,149 @@
+ 				end,
+ 				display = function(v)
+ 					return display.font_type_names[v]
++				end,
++			},
++			{type = "spacer", height = font_size, },
++			{
++				type = "heading",
++				label = "Pocket DMG / 4:3 Mod",
++			},
++			{
++				type = "list",
++				label = "Screen Preset",
++				options = display.allowed_4x3_presets,
++				expression = "display.mod_4x3_preset",
++				manual_translate = true,
++				modified = function(v)
++					display:set_4x3_preset(v)
++					love.resize(love.graphics.getDimensions())
++				end,
++				display = function(v)
++					return display.mod_4x3_preset_names[v] or v
++				end,
++			},
++			{
++				type = "list",
++				label = "Journey Zoom",
++				options = display.allowed_4x3_journey_zooms,
++				expression = "display.mod_4x3_journey_zoom",
++				manual_translate = true,
++				modified = function(v)
++					display:set_4x3_journey_zoom(v)
++				end,
++				display = function(v)
++					return display.mod_4x3_journey_zoom_names[v] or tostring(v)
++				end,
++			},
++			{
++				type = "list",
++				label = "Side Pan",
++				options = display.allowed_4x3_pan_modes,
++				expression = "display.mod_4x3_pan_mode",
++				manual_translate = true,
++				modified = function(v)
++					display:set_4x3_pan_mode(v)
++				end,
++				display = function(v)
++					return display.mod_4x3_pan_mode_names[v] or tostring(v)
++				end,
++			},
++			{
++				type = "list",
++				label = "Combat UI Scale",
++				options = display.allowed_4x3_combat_ui_scales,
++				expression = "display.mod_4x3_combat_ui_scale",
++				manual_translate = true,
++				modified = function(v)
++					display:set_4x3_combat_ui_scale(v)
++				end,
++				display = function(v)
++					return string.format("%.2gx", v)
++				end,
++			},
++			{
++				type = "list",
++				label = "Combat Zoom",
++				options = display.allowed_4x3_combat_world_zooms,
++				expression = "display.mod_4x3_combat_world_zoom",
++				manual_translate = true,
++				modified = function(v)
++					display:set_4x3_combat_world_zoom(v)
++				end,
++				display = function(v)
++					return string.format("%.2gx", v)
++				end,
++			},
++			{
++				type = "list",
++				label = "Hover Bar Pos",
++				options = display.allowed_4x3_hover_bar_pos,
++				expression = "display.mod_4x3_hover_bar_pos",
++				manual_translate = true,
++				modified = function(v)
++					display:set_4x3_hover_bar_pos(v)
++				end,
++				display = function(v)
++					return display.mod_4x3_hover_bar_pos_names[v] or tostring(v)
++				end,
++			},
++			{
++				type = "list",
++				label = "Item Popup Scale",
++				options = display.allowed_4x3_item_popup_scales,
++				expression = "display.mod_4x3_item_popup_scale",
++				manual_translate = true,
++				modified = function(v)
++					display:set_4x3_item_popup_scale(v)
++				end,
++				display = function(v)
++					return string.format("%.2gx", v)
++				end,
++			},
++			{
++				type = "list",
++				label = "Dialogue Size",
++				options = display.allowed_4x3_dialogue_fonts,
++				expression = "display.mod_4x3_dialogue_font",
++				manual_translate = true,
++				modified = function(v)
++					display:set_4x3_dialogue_font(v)
++				end,
++				display = function(v)
++					return display.mod_4x3_dialogue_font_names[v] or tostring(v)
++				end,
++			},
++			{
++				type = "list",
++				label = "Full-Width Text",
++				options = {true, false},
++				expression = "display.mod_4x3_full_width_dialogue",
++				manual_translate = true,
++				modified = function(v)
++					display:set_4x3_full_width_dialogue(v)
++				end,
++				display = function(v)
++					return v and "On" or "Off"
++				end,
++			},
++			{
++				type = "button",
++				label = "Sync Saves Now",
++				callback = function()
++					local mod_4x3 = require("src.mod_4x3")
++					mod_4x3.android_sync_in(true)
++					save_data:update_list()
++					mod_4x3.android_sync_out()
++					audio:play_now("ui_positive")
++				end,
++			},
++			{
++				type = "button",
++				label = "Export Saves",
++				callback = function()
++					local mod_4x3 = require("src.mod_4x3")
++					mod_4x3.android_export_saves()
++					audio:play_now("ui_positive")
+ 				end,
+ 			},
+ 		},
+--- a/src/states/title.lua
++++ b/src/states/title.lua
+@@ -338,11 +338,14 @@
+ 
+ function title:add_background(background_images)
+ 	local bg_scroll_amount = 10 --pixels
++	local mod_4x3 = require("src.mod_4x3")
+ 	local t = {}
+ 	for i, v in ipairs(background_images) do
+ 		local e = self.k:entity()
++		local tex = v.image()
+ 		local sprite = e:add_component("sprite", "sprite", {
+-			texture = v.image(),
++			texture = tex,
++			scale = mod_4x3.scale_to_cover(tex, bg_scroll_amount),
+ 		})
+ 		local scroll = e:add_component("behaviour", "scroll", {
+ 			scroll = v.scroll,
+--- a/src/systems/arco_ui.lua
++++ b/src/systems/arco_ui.lua
+@@ -70,7 +70,8 @@
+ 	end
+ 	local p = self.pos
+ 	if self.world_space and p then
+-		p = self.system.camera:world_to_ui(p)
++		local ui_scale = self.system.scale or display.scale
++		p = self.system.camera:world_to_ui(p):smuli(self.system.camera.scale / ui_scale)
+ 	end
+ 	if self.click_type == "flood" then
+ 		return true
+@@ -409,7 +410,8 @@
+ 			if v.pos then
+ 				local p = v.pos
+ 				if v.world_space then
+-					p = self.camera:world_to_ui(v.pos)
++					local ui_scale = self.scale or display.scale
++					p = self.camera:world_to_ui(v.pos):smuli(self.camera.scale / ui_scale)
+ 				end
+ 				lg.translate(p:unpack())
+ 			end

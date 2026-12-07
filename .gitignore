@@ -1,0 +1,11 @@
+# Build outputs & downloaded third-party tools (never commit game files or binaries)
+dist/
+apk_tools/
+work/
+*.love
+*.exe
+*.apk
+*.sav
+.DS_Store
+__pycache__/
+*.pyc
